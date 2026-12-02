@@ -47,8 +47,9 @@
                         </div>
                         <div class="card-footer">
                             <div class="text-end">
-                                <button type="submit" class="btn btn-primary">Timbrar factura</button>
-                                <a href="javascript:history.back()" class="btn btn-secondary">Cancelar</a>
+                                <button type="submit" name="action" value="GenerateInvoice" class="btn btn-primary">Timbrar factura</button>
+                                <button type="submit" name="action" value="PreviewInvoice" formtarget="_blank" class="btn btn-outline-primary ms-2">Vista previa PDF</button>
+                                <a href="javascript:history.back()" class="btn btn-secondary ms-2">Cancelar</a>
                             </div>
                         </div>
                     </form>
@@ -73,8 +74,37 @@
 
     <script>
         $(document).ready(function () {
+            // Preparar comportamiento especial para Vista previa para evitar que el hidden 'action' opaque el botón
+            const $form = $('#InvoiceForm');
+            const $hiddenAction = $form.find('input[name="action"]');
+            const $previewBtn = $form.find('button[name="action"][value="PreviewInvoice"]');
+
+            // Al hacer clic en Vista previa, reindexar y deshabilitar temporalmente el hidden 'action'
+            $previewBtn.on('click', function () {
+                try { reindexPayments(); } catch (e) {}
+                if ($hiddenAction.length) {
+                    $hiddenAction.attr('data-disabled-name', 'action');
+                    $hiddenAction.removeAttr('name');
+                }
+            });
+
+            // En cualquier otro submit (Timbrar por AJAX), aseguramos que el hidden 'action' exista
+            $form.on('click', 'button[type="submit"]', function () {
+                const isPreview = this.name === 'action' && this.value === 'PreviewInvoice';
+                if (!isPreview) {
+                    if ($hiddenAction.length && !$hiddenAction.attr('name')) {
+                        $hiddenAction.attr('name', $hiddenAction.attr('data-disabled-name') || 'action');
+                    }
+                }
+            });
+
             // --- Envío por AJAX (igual que ya lo tenías) ---
             $('#InvoiceForm').on('submit', function (e) {
+                const active = document.activeElement;
+                if (active && active.name === 'action' && active.value === 'PreviewInvoice') {
+                    // Para vista previa: dejar que el formulario haga submit normal (abrirá en nueva pestaña por formtarget)
+                    return; // no preventDefault
+                }
                 e.preventDefault();
                 const parameters = new FormData(this);
                 const submitButtonValue = $(document.activeElement).val();

@@ -216,6 +216,30 @@ def download_invoice_zip(invoice_id):
         raise
 
 
+def preview_invoice_pdf(payload: dict):
+    """
+    Llama al endpoint de Facturapi para generar una vista previa en PDF sin timbrar.
+    Espera un payload con la misma forma que /invoices (type, customer, items, etc.).
+    Devuelve (bytes_pdf, filename)
+    """
+    url = f"{FACTURAPI_BASE_URL}/invoices/preview/pdf"
+    try:
+        json_data = json.dumps(payload, cls=DecimalEncoder)
+        resp = requests.post(
+            url,
+            headers=get_headers({"Accept": "application/pdf"}),
+            data=json_data,
+            stream=True,
+            timeout=DEFAULT_TIMEOUT,
+        )
+        resp.raise_for_status()
+        filename = _filename_from_disposition(resp.headers, fallback="preview.pdf")
+        return resp.content, filename
+    except requests.exceptions.RequestException as e:
+        _log_http_error("vista previa PDF", e)
+        raise
+
+
 # ------------------------
 # Helpers
 # ------------------------

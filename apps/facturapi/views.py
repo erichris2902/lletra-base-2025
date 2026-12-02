@@ -229,6 +229,9 @@ class InvoiceFormView(AdminTemplateView):
             handler = getattr(self, f'handle_{action}', None)
             if callable(handler):
                 result = handler(request, data)
+                # Si el handler devuelve una respuesta HTTP (por ejemplo, un PDF), la devolvemos tal cual
+                if isinstance(result, HttpResponse):
+                    return result
                 if result is not None:
                     data = result
             else:
@@ -306,6 +309,100 @@ class InvoiceFormView(AdminTemplateView):
         if operation:
             operation.invoices.add(invoice)
             operation.save()
+
+    def handle_previewinvoice(self, request, data):
+        """
+        Genera una vista previa en PDF (sin timbrar) para facturas de tipo I/E, abriendo en nueva pestaña.
+        No persiste nada ni altera flujos actuales.
+        """
+        # Validación mínima
+        inv_type = request.POST.get('type')
+        if inv_type not in ('I', 'E'):
+            raise Exception('La vista previa por ahora solo está disponible para facturas de Ingreso (I) o Egreso (E).')
+        customer_id = request.POST.get('customer')
+        if not customer_id:
+            raise Exception('Debe seleccionar un cliente para generar la vista previa.')
+
+        customer = get_object_or_404(Client, pk=customer_id)
+
+        # Construcción del payload similar a bill_type_i/e
+        payload = {
+            "type": inv_type,
+            "customer": {
+                "legal_name": customer.business_name,
+                "email": (customer.email or '').split(',')[0],
+                "tax_id": customer.rfc,
+                "tax_system": customer.tax_regime,
+                "address": {"zip": getattr(getattr(customer, 'address', None), 'zip_code', '')},
+            },
+            # Mantener el mapeo histórico usado en bill_type_i/e
+            "payment_form": request.POST.get('payment_method'),
+            "payment_method": request.POST.get('payment_form'),
+            "use": request.POST.get('use'),
+            "currency": request.POST.get('currency', 'MXN'),
+            "items": [],
+            "pdf_custom_section": request.POST.get('pdf_custom_section', ''),
+        }
+
+        # CFDI Relation (opcional)
+        relation_type = request.POST.get('relation_type')
+        raw_value = request.POST.get('related_uuids', '')
+        if relation_type and raw_value:
+            related_uuids = [u.strip() for u in raw_value.split(',') if u.strip()]
+            if related_uuids:
+                payload["related_documents"] = [{
+                    "documents": related_uuids,
+                    "relationship": relation_type,
+                }]
+
+        # Items desde el POST (sin tocar BD de factura)
+        items = extract_products_from_post(request.POST)
+        if not items:
+            raise Exception('Debe agregar al menos un concepto para la vista previa.')
+
+        for it in items:
+            # it: {'id','description','price','quantity','discount','tax','total'}
+            try:
+                product_obj = FacturapiProduct.objects.get(pk=it['id'])
+            except FacturapiProduct.DoesNotExist:
+                raise Exception(f"Producto con id {it['id']} no encontrado.")
+
+            item_data = {
+                "quantity": float(it['quantity']),
+                "discount": str(it['discount']),
+                "product": {
+                    "description": it.get('description') or product_obj.description,
+                    "product_key": product_obj.product_key,
+                    "price": float(it['price']),
+                    "sku": product_obj.sku,
+                    "unit_key": product_obj.unit_key,
+                    "tax_included": False,
+                }
+            }
+
+            taxes = []
+            for tax in product_obj.taxes.all():
+                taxes.append({
+                    'type': tax.type,
+                    'factor': tax.factor,
+                    'withholding': tax.withholding,
+                    'rate': float(tax.rate),
+                })
+            if taxes:
+                item_data['product']['taxes'] = taxes
+
+            payload['items'].append(item_data)
+
+        # Llamada a Facturapi preview y regreso de PDF inline
+        try:
+            content, filename = services.preview_invoice_pdf(payload)
+        except Exception as e:
+            # Bubble up readable error
+            raise
+
+        response = HttpResponse(content, content_type='application/pdf')
+        response['Content-Disposition'] = f'inline; filename="{filename}"'
+        return response
 
 
     def get_context_data(self, **kwargs):
