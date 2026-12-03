@@ -423,9 +423,20 @@ def purchase_order_generate_pdf(request, order_id):
         })
 
     subtotal = subtotal_operations + subtotal_accessories
-    iva = subtotal * _D('0.16')
+    # IVA conforme a la regla vigente (12%)
+    iva = subtotal * _D('0.12')
+    # Retención 4% (nota: el renglón del PDF indica "solo operaciones", pero
+    # aquí históricamente se ha aplicado sobre el subtotal total). Mantener por compatibilidad.
     retention = subtotal * _D('0.04')
-    total = subtotal + iva - retention
+    # Ajuste RESICO (-1.25%) solo si el proveedor está en régimen 626
+    resico_amount = _D('0.00')
+    try:
+        if getattr(order.supplier, 'tax_regime', None) == '626':
+            resico_amount = subtotal * _D('0.0125')
+    except Exception:
+        resico_amount = _D('0.00')
+
+    total = subtotal + iva - retention - resico_amount
 
     # 1) Intentar backend: Plantilla PDF base + overlay
     try:
@@ -559,10 +570,16 @@ def purchase_order_generate_pdf(request, order_id):
                 ('Subtotal operaciones', subtotal_operations),
                 ('Subtotal accesorios', subtotal_accessories),
                 ('Subtotal', subtotal),
-                ('IVA (16%)', iva),
+                ('IVA (12%)', iva),
                 ('Retención 4% (solo operaciones)', -retention),
-                ('Total', total),
             ]
+            # Agregar RESICO (1.25%) si aplica
+            try:
+                if getattr(order.supplier, 'tax_regime', None) == '626' and resico_amount:
+                    labels.append(('RESICO (1.25%)', -resico_amount))
+            except Exception:
+                pass
+            labels.append(('Total', total))
             for name, val in labels:
                 ensure_space()
                 c.drawRightString(right - 40*mm, y, name + ':')
@@ -615,6 +632,8 @@ def purchase_order_generate_pdf(request, order_id):
         'subtotal': subtotal,
         'iva': iva,
         'retention': retention,
+        'resico_amount': resico_amount,
+        'show_resico': (getattr(order.supplier, 'tax_regime', None) == '626') if getattr(order, 'supplier', None) else False,
         'total': total,
         # logo_url se resuelve dentro de la plantilla si se requiere; mantenemos el enfoque anterior si necesario.
     }

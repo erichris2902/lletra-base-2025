@@ -151,13 +151,19 @@
       <td class="right">$ {{ subtotal|floatformat:2 }}</td>
     </tr>
     <tr>
-      <td class="bold">IVA (16%)</td>
+      <td class="bold">IVA (12%)</td>
       <td class="right">$ {{ iva|floatformat:2 }}</td>
     </tr>
     <tr>
       <td class="bold">Retención 4% (solo operaciones)</td>
       <td class="right">- $ {{ retention|floatformat:2 }}</td>
     </tr>
+    {% if show_resico %}
+    <tr>
+      <td class="bold">RESICO (1.25%)</td>
+      <td class="right">- $ {{ resico_amount|floatformat:2 }}</td>
+    </tr>
+    {% endif %}
     <tr>
       <td class="bold">Total</td>
       <td class="right">$ {{ total|floatformat:2 }}</td>
