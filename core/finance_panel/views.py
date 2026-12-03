@@ -75,6 +75,25 @@ class ExternalFinanceEntryCreateView(CreateView):
     form_class = ExternalFinanceEntryForm
     template_name = 'base/elements/forms/form.html'
 
+    def _is_ajax(self):
+        try:
+            return self.request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+        except Exception:
+            return False
+
+    def get_initial(self):
+        initial = super().get_initial()
+        et = self.request.GET.get('entry_type')
+        op_id = self.request.GET.get('operation')
+        if et in (ExternalFinanceEntry.EntryType.INCOME, ExternalFinanceEntry.EntryType.EXPENSE):
+            initial['entry_type'] = et
+        try:
+            if op_id:
+                initial['operation'] = int(op_id)
+        except Exception:
+            pass
+        return initial
+
     def form_valid(self, form):
         user = getattr(self.request, 'user', None)
         if user and user.is_authenticated:
@@ -82,7 +101,16 @@ class ExternalFinanceEntryCreateView(CreateView):
                 form.instance.created_by = user
             except Exception:
                 pass
-        return super().form_valid(form)
+        resp = super().form_valid(form)
+        if self._is_ajax():
+            return JsonResponse({"ok": True, "id": getattr(self.object, 'id', None)})
+        return resp
+
+    def form_invalid(self, form):
+        if self._is_ajax():
+            # Re-render the form HTML to display validation errors within the modal
+            return render(self.request, self.template_name, {"form": form}, status=400)
+        return super().form_invalid(form)
 
     def get_success_url(self):
         from django.urls import reverse

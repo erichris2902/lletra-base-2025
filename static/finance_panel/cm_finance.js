@@ -74,7 +74,8 @@
   }
 
   function normalizeForCompare(field, value){
-    const numeric = ['collected_amount_reported','supplier_paid_amount_reported'];
+    // Sólo normaliza numéricos que aún son editables desde la UI (ninguno por ahora)
+    const numeric = [];
     if (numeric.includes(field)){
       const canon = latinDecimalToCanonical(value);
       return canon === '' ? '' : (canon ?? '__INVALID__');
@@ -95,10 +96,14 @@
     tr.dataset.id = r.id;
 
     const hasPO = !!r.has_purchase_order;
-    const ingresoDisplay = hasPO ? (r.purchase_order_total ? fmtMoney(r.purchase_order_total) : '—') : fmtMoney(r.sale_amount);
+    // Align with system/operations-master: use sale_amount (A+B aggregated) and cost_amount directly
+    const ingresoDisplay = fmtMoney(r.sale_amount);
     const costoDisplay = fmtMoney(r.cost_amount);
     const porCobrar = fmtMoney(r.pending_to_collect);
     const porPagar = fmtMoney(r.pending_to_pay);
+
+    const urlIncome = (window.FIN_PANEL && FIN_PANEL.externalCreateUrl) ? (FIN_PANEL.externalCreateUrl + '?entry_type=INCOME' + (r.operation_id ? ('&operation=' + encodeURIComponent(r.operation_id)) : '')) : '#';
+    const urlExpense = (window.FIN_PANEL && FIN_PANEL.externalCreateUrl) ? (FIN_PANEL.externalCreateUrl + '?entry_type=EXPENSE' + (r.operation_id ? ('&operation=' + encodeURIComponent(r.operation_id)) : '')) : '#';
 
     tr.innerHTML = `
       <td class="nowrap">${r.folio ?? ''}</td>
@@ -106,17 +111,13 @@
       <td>${r.client ?? ''}</td>
       <td>${r.supplier ?? ''}</td>
       <td class="text-end">${ingresoDisplay}</td>
-      <td>
-        <input type="text" class="form-control form-control-sm edit" data-field="collected_amount_reported" placeholder="0.00" value="${r.collected_amount_reported ?? ''}">
-      </td>
+      <td class="text-end">${fmtMoney(r.collected_amount_reported)}</td>
       <td class="text-end">${porCobrar}</td>
       <td>
         <input type="text" class="form-control form-control-sm edit" data-field="expected_collection_date" placeholder="DD-MM-YYYY" value="${fmtDateISO(r.expected_collection_date) || ''}">
       </td>
       <td class="text-end">${costoDisplay}</td>
-      <td>
-        <input type="text" class="form-control form-control-sm edit" data-field="supplier_paid_amount_reported" placeholder="0.00" value="${r.supplier_paid_amount_reported ?? ''}">
-      </td>
+      <td class="text-end">${fmtMoney(r.supplier_paid_amount_reported)}</td>
       <td class="text-end">${porPagar}</td>
       <td>
         <input type="text" class="form-control form-control-sm edit" data-field="supplier_invoice_number" value="${r.supplier_invoice_number ?? ''}">
@@ -129,6 +130,10 @@
       </td>
       <td>
         <textarea class="form-control form-control-sm edit" data-field="notes" rows="1">${r.notes ?? ''}</textarea>
+      </td>
+      <td class="nowrap">
+        <a class="btn btn-success btn-sm me-1 js-open-finance" href="${urlIncome}"><i class="fas fa-plus me-1"></i>Ingreso</a>
+        <a class="btn btn-danger btn-sm js-open-finance" href="${urlExpense}"><i class="fas fa-minus me-1"></i>Egreso</a>
       </td>
     `;
 
@@ -149,6 +154,15 @@
       });
     });
 
+    // attach open-in-modal handlers for action buttons
+    tr.querySelectorAll('.js-open-finance').forEach(a => {
+      a.addEventListener('click', (ev) => {
+        if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return; // allow open in new tab with modifiers
+        ev.preventDefault();
+        openFinanceModal(a.getAttribute('href'));
+      });
+    });
+
     return tr;
   }
 
@@ -159,8 +173,6 @@
     let value = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? el.value.trim() : el.value;
 
     const allowed = [
-      'collected_amount_reported',
-      'supplier_paid_amount_reported',
       'expected_collection_date',
       'supplier_invoice_number',
       'supplier_invoice_date',
@@ -252,6 +264,91 @@
   });
   $prev.addEventListener('click', () => { if (currentPage > 1) loadPage(currentPage - 1); });
   $next.addEventListener('click', () => loadPage(currentPage + 1));
+
+  // -------- Modal helpers for creating external finance entries --------
+  let financeModalLoadedUrl = null;
+
+  async function openFinanceModal(url){
+    financeModalLoadedUrl = url;
+    try {
+      // Set title based on query param entry_type
+      const u = new URL(url, window.location.origin);
+      const et = (u.searchParams.get('entry_type') || '').toUpperCase();
+      const $title = document.getElementById('financeModalLabel');
+      if ($title){
+        $title.textContent = et === 'EXPENSE' ? 'Nuevo egreso' : 'Nuevo ingreso';
+      }
+      // Placeholder body
+      const $body = document.getElementById('financeModalBody');
+      if ($body){
+        $body.innerHTML = '<div class="text-center text-muted py-5">Cargando formulario…</div>';
+      }
+      // Show modal (Bootstrap 4 via jQuery)
+      if (window.jQuery && typeof jQuery.fn.modal === 'function'){
+        jQuery('#financeModal').modal('show');
+      }
+      // Fetch form HTML
+      const res = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+      const html = await res.text();
+      if ($body){
+        $body.innerHTML = html;
+      }
+      // Bind form submit inside modal
+      bindFinanceModalForm();
+    } catch (e){
+      console.error(e);
+      await Swal.fire({icon:'error', title:'No se pudo cargar el formulario', text: String(e.message || e)});
+    }
+  }
+
+  function bindFinanceModalForm(){
+    const $body = document.getElementById('financeModalBody');
+    if (!$body) return;
+    const form = $body.querySelector('form');
+    const $submitBtn = document.getElementById('financeModalSubmitBtn');
+    if (!form) return;
+
+    async function doSubmit(ev){
+      if (ev) ev.preventDefault();
+      const fd = new FormData(form);
+      const action = form.getAttribute('action') || financeModalLoadedUrl || (window.FIN_PANEL && FIN_PANEL.externalCreateUrl) || window.location.href;
+      try {
+        const res = await fetch(action, {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRFToken': csrftoken },
+          body: fd
+        });
+        if (res.ok){
+          // success JSON
+          try{ await res.json(); } catch(_){ /* ignore */ }
+          if (window.jQuery && typeof jQuery.fn.modal === 'function'){
+            jQuery('#financeModal').modal('hide');
+          }
+          // Reload current page of grid
+          await loadPage(currentPage);
+          await Swal.fire({icon:'success', title:'Guardado', timer: 1200, showConfirmButton: false});
+          return;
+        }
+        // If 400, likely HTML with form errors
+        const text = await res.text();
+        if (text && text.trim().startsWith('<')){
+          $body.innerHTML = text;
+          bindFinanceModalForm();
+        } else {
+          throw new Error(text || ('HTTP ' + res.status));
+        }
+      } catch (e){
+        console.error(e);
+        await Swal.fire({icon:'error', title:'No se pudo guardar', text: String(e.message || e)});
+      }
+    }
+
+    // Intercept native submit
+    form.addEventListener('submit', doSubmit);
+    if ($submitBtn){
+      $submitBtn.onclick = doSubmit;
+    }
+  }
 
   // init
   loadPage(1);

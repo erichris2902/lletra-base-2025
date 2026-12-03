@@ -1,6 +1,6 @@
 from django.contrib.auth.decorators import login_required, permission_required
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.forms.models import model_to_dict
 from django.http import JsonResponse, HttpResponseBadRequest, HttpResponse
 from django.shortcuts import render, get_object_or_404
@@ -247,9 +247,26 @@ def api_list(request):
         profit_sum = profit_a + profit_b  # equivalente a sale_sum - cost_sum - fact_sum
         margin = _D("0.00") if sale_sum == _D("0.00") else (profit_sum * _D("100")) / sale_sum
 
-        # Reported amounts (treat NULL as 0 for pending calculations)
-        collected_rep = c.collected_amount_reported if c.collected_amount_reported is not None else _D("0.00")
-        supplier_paid_rep = c.supplier_paid_amount_reported if c.supplier_paid_amount_reported is not None else _D("0.00")
+        # Reported amounts based on ExternalFinanceEntry (paid=True), including sibling 'B' operation if present
+        op_ids = []
+        try:
+            if op and getattr(op, 'id', None):
+                op_ids.append(op.id)
+            if b_control and getattr(b_control, 'operation', None) and getattr(b_control.operation, 'id', None):
+                op_ids.append(b_control.operation.id)
+        except Exception:
+            pass
+        collected_rep = _D("0.00")
+        supplier_paid_rep = _D("0.00")
+        if op_ids:
+            try:
+                agg_inc = ExternalFinanceEntry.objects.filter(operation_id__in=op_ids, paid=True, entry_type=ExternalFinanceEntry.EntryType.INCOME).aggregate(s=Sum('amount'))
+                agg_exp = ExternalFinanceEntry.objects.filter(operation_id__in=op_ids, paid=True, entry_type=ExternalFinanceEntry.EntryType.EXPENSE).aggregate(s=Sum('amount'))
+                collected_rep = _D(str(agg_inc.get('s') or 0))
+                supplier_paid_rep = _D(str(agg_exp.get('s') or 0))
+            except Exception:
+                collected_rep = _D("0.00")
+                supplier_paid_rep = _D("0.00")
         por_cobrar = sale_sum - collected_rep
         por_pagar = cost_sum - supplier_paid_rep
 
@@ -336,6 +353,7 @@ def api_list(request):
 
         return {
             "id": c.id,
+            "operation_id": getattr(op, "id", None),
             "folio": getattr(op, "folio", None),
             "date": getattr(op, "operation_date", None),
             "client": getattr(op.client, "name", None) if op and op.client else None,

@@ -202,6 +202,15 @@ class CaptureLocationView(AllowAnyMixin, TemplateView):
 class CaptureLocationOfficeView(CaptureLocationView):
     template_name = 'rh_panel/index_office.html'
 
+
+class CaptureLocationAnywhereView(CaptureLocationView):
+    """
+    Captura de asistencia sin restricción de ubicación (sin geocerca).
+    Reutiliza la misma lógica de `CaptureLocationView` pero con un template
+    que desactiva la validación de distancia en el frontend.
+    """
+    template_name = 'rh_panel/index_anywhere.html'
+
 class RegisterFaceView(LoginRequiredMixin, AdminTemplateView):
     template_name = 'rh_panel/enroll.html'
 
