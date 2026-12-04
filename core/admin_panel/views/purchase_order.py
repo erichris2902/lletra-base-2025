@@ -424,7 +424,7 @@ def purchase_order_generate_pdf(request, order_id):
 
     subtotal = subtotal_operations + subtotal_accessories
     # IVA conforme a la regla vigente (12%)
-    iva = subtotal * _D('0.12')
+    iva = subtotal * _D('0.16')
     # Retención 4% (nota: el renglón del PDF indica "solo operaciones", pero
     # aquí históricamente se ha aplicado sobre el subtotal total). Mantener por compatibilidad.
     retention = subtotal * _D('0.04')
