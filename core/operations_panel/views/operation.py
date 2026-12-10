@@ -472,17 +472,20 @@ class ShipmentOperationListView(AdminListView):
         operation = self.model.objects.get(pk=request.POST.get('id'))
         DEFAULT_URL = "https://sgadesa.azurewebsites.net/Api/AsturianoReception"
         DEFAULT_TIMEOUT = 30
-        payload = {"asturiano_identifier_key": 'EMB-20260915-' + operation.clave_seguimiento}
+        payload = {"asturiano_identifier_key": '' + operation.clave_seguimiento}
+        print(payload)
         headers: Dict[str, str] = {}
         headers.setdefault('Content-Type', 'application/json; charset=utf-8')
         headers.setdefault('Accept', 'application/json, */*;q=0.8')
+        print(headers)
+        print(payload)
+        print(DEFAULT_URL)
         resp = requests.post(DEFAULT_URL, headers=headers, json=payload, timeout=DEFAULT_TIMEOUT)
         details = resp.json().get("details", [])
         print(resp.json())
         print(details)
         has_cerveza = False
         has_cigarros_abarrotes = False
-        return
         with transaction.atomic():
             for tienda in details:
                 for producto in tienda.get("products", []):
@@ -524,11 +527,9 @@ class ShipmentOperationListView(AdminListView):
                 abarrote_operation.transported_products.clear()
                 delivery_location = DeliveryLocation.objects.get(name__icontains=shop['shop'])
 
-                if delivery_location in operation.route.route_stops or delivery_location == operation.route.destination_location:
+                if delivery_location in operation.route.route_stops.all() or delivery_location == operation.route.destination_location:
                     for producto in tienda.get("products", []):
                         categoria = (producto.get("category") or "").strip().upper()
-
-
 
                         if categoria in {"VINOS", "CVZ"}:
                             transported_product = TransportedProduct(
@@ -540,7 +541,8 @@ class ShipmentOperationListView(AdminListView):
                                 weight=float(producto.get("weight_kg") or 0),
                                 amount=int(producto.get("quantity") or 0),
                             )
-                            cvz_operation.transported_products.append(transported_product)
+                            transported_product.save()
+                            cvz_operation.transported_products.add(transported_product)
 
 
                         if categoria in {"CIGARROS", "ABARROTES"}:
@@ -553,9 +555,8 @@ class ShipmentOperationListView(AdminListView):
                                 weight=float(producto.get("weight_kg") or 0),
                                 amount=int(producto.get("quantity") or 0),
                             )
-                            abarrote_operation.transported_products.append(transported_product)
-
-            raise Exception(str("Ok"))
+                            transported_product.save()
+                            abarrote_operation.transported_products.add(transported_product)
 
 
     def handle_get_route(self, request, data):

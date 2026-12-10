@@ -84,8 +84,13 @@ class Command(BaseCommand):
         ctx = transaction.atomic if not dry_run else _nullcontext
         with ctx():
             for order in qs.iterator(chunk_size=1000):
-                subtotal = Decimal(order.subtotal or 0)
+                # Recalcular base de impuestos desde relaciones: operaciones + accesorios + otros
+                ops_subtotal = Decimal(order.get_operations_total() or 0)
+                acc_total = Decimal(order.get_accessories_total() or 0)
+                subtotal = (ops_subtotal + acc_total).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
+                # IVA 16% sobre todo el subtotal; Retención 4% sobre el total de la operación con accesorios y otros (subtotal);
+                # RESICO 1.25% sobre el subtotal
                 iva = (subtotal * Decimal("0.16")).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
                 retencion = (subtotal * Decimal("0.04")).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
                 resico = (subtotal * Decimal("0.0125")).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
@@ -103,8 +108,9 @@ class Command(BaseCommand):
                     updated += 1
                     if len(examples) < 10:
                         examples.append(
-                            f"{order.folio}: subtotal={subtotal} IVA(old->{old_tax}, new->{iva}) "
-                            f"RET={retencion} RESICO={resico} TOTAL(old->{old_total}, new->{nuevo_total})"
+                            f"{order.folio}: ops={ops_subtotal} acc={acc_total} subtotal={subtotal} "
+                            f"IVA(old->{old_tax}, new->{iva}) RET={retencion} RESICO={resico} "
+                            f"TOTAL(old->{old_total}, new->{nuevo_total})"
                         )
 
         if dry_run:
