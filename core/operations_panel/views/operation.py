@@ -469,95 +469,224 @@ class ShipmentOperationListView(AdminListView):
         }
 
     def handle_upload_products(self, request, data):
-        operation = self.model.objects.get(pk=request.POST.get('id'))
-        DEFAULT_URL = "https://sgadesa.azurewebsites.net/Api/AsturianoReception"
-        DEFAULT_TIMEOUT = 30
-        payload = {"asturiano_identifier_key": '' + operation.clave_seguimiento}
-        print(payload)
-        headers: Dict[str, str] = {}
-        headers.setdefault('Content-Type', 'application/json; charset=utf-8')
-        headers.setdefault('Accept', 'application/json, */*;q=0.8')
-        print(headers)
-        print(payload)
-        print(DEFAULT_URL)
-        resp = requests.post(DEFAULT_URL, headers=headers, json=payload, timeout=DEFAULT_TIMEOUT)
+
+        operation = self.model.objects.select_related(
+            "route",
+            "route__destination_location",
+        ).get(pk=request.POST.get("id"))
+
+        DEFAULT_URL = (
+            "https://sgadesa.azurewebsites.net/Api/AsturianoReception"
+        )
+
+        payload = {
+            "asturiano_identifier_key": operation.clave_seguimiento
+        }
+
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json, */*;q=0.8",
+        }
+
+        # 1. Consultar API
+        resp = requests.post(
+            DEFAULT_URL,
+            headers=headers,
+            json=payload,
+            timeout=(5, 20),
+        )
+
+        resp.raise_for_status()
+
         details = resp.json().get("details", [])
-        print(resp.json())
-        print(details)
-        has_cerveza = False
-        has_cigarros_abarrotes = False
+
+        # 2. Obtener ubicaciones válidas de la ruta
+        valid_locations = list(
+            operation.route.route_stops.values_list(
+                "id", "name"
+            )
+        )
+
+        if operation.route.destination_location:
+            valid_locations.append((
+                operation.route.destination_location_id,
+                operation.route.destination_location.name,
+            ))
+
+        valid_location_names = {
+            name.strip().casefold()
+            for _, name in valid_locations
+            if name
+        }
+
+        # 3. Clasificar productos sin consultar la BD
+        cvz_products = []
+        abarrote_products = []
+
+        for shop in details:
+
+            shop_name = (shop.get("shop") or "").strip().casefold()
+
+            if not shop_name:
+                continue
+
+            # Equivalente a buscar por nombre parcial
+            if not any(
+                    shop_name in location_name
+                    for location_name in valid_location_names
+            ):
+                continue
+
+            for producto in shop.get("products", []):
+
+                categoria = (
+                        producto.get("category") or ""
+                ).strip().upper()
+
+                if categoria in {"VINOS", "CVZ"}:
+
+                    target_products = cvz_products
+                    default_product_key = "50202200"
+
+                elif categoria in {"CIGARROS", "ABARROTES"}:
+
+                    target_products = abarrote_products
+                    default_product_key = "24121804"
+
+                else:
+                    continue
+
+                target_products.append(
+                    TransportedProduct(
+                        transported_product_key=(
+                                producto.get("sat_product_code")
+                                or default_product_key
+                        ),
+                        unit_key=(
+                                producto.get("sat_packaging_code")
+                                or "H87"
+                        ),
+                        description=(
+                                            producto.get("description")
+                                            or producto.get("name")
+                                            or ""
+                                    )[:100],
+                        currency="MXN",
+                        is_danger=False,
+                        weight=float(
+                            producto.get("weight_kg") or 0
+                        ),
+                        amount=int(
+                            producto.get("quantity") or 0
+                        ),
+                    )
+                )
+
+        # 4. Determinar qué operaciones necesitamos
+        has_cerveza = bool(cvz_products)
+        has_cigarros_abarrotes = bool(abarrote_products)
+
+        print("Tiene cerveza:", has_cerveza)
+        print("Tiene cigarros o abarrotes:", has_cigarros_abarrotes)
+        print("Total productos CVZ:", len(cvz_products))
+        print("Total productos abarrotes:", len(abarrote_products))
+
+        if not has_cerveza and not has_cigarros_abarrotes:
+            print("No se encontraron productos válidos")
+            return
+
+        # 5. Realizar escrituras dentro de una transacción
+        from time import perf_counter
+
+        start = perf_counter()
+
+        def log(message):
+            print(
+                f"[{perf_counter() - start:.3f}s] {message}",
+                flush=True,
+            )
+
+        log("Iniciando transacción")
+
         with transaction.atomic():
-            for tienda in details:
-                for producto in tienda.get("products", []):
-                    categoria = (producto.get("category") or "").strip().upper()
 
-                    if categoria in {"VINOS", "CVZ"}:
-                        has_cerveza = True
+            log("Antes de select_for_update")
 
-                    if categoria in {"CIGARROS", "ABARROTES"}:
-                        has_cigarros_abarrotes = True
+            operation = self.model.objects.select_for_update().get(
+                pk=operation.pk
+            )
 
-                    if has_cerveza and has_cigarros_abarrotes:
-                        break
+            log("Después de select_for_update")
 
-                if has_cerveza and has_cigarros_abarrotes:
-                    break
-
-            abarrote_operation = None
             cvz_operation = None
-            if has_cerveza and has_cigarros_abarrotes:
-                operation.pk = None  # Esto duplica la instancia
-                operation.folio = operation.folio + "B"  # Debes implementar esta función
-                operation.save()
-                cvz_operation = operation
+            abarrote_operation = None
 
-                abarrote_operation = self.model.objects.get(pk=request.POST.get('id'))
-            elif has_cerveza and not has_cigarros_abarrotes:
-                cvz_operation = operation
-            elif not has_cerveza and has_cigarros_abarrotes:
+            if has_cerveza and has_cigarros_abarrotes:
+
                 abarrote_operation = operation
 
-            print("Tiene cerveza:", has_cerveza)
-            print("Tiene cigarros o abarrotes:", has_cigarros_abarrotes)
+                log("Preparando duplicación de operación")
 
+                defaults = {
+                    field.attname: getattr(operation, field.attname)
+                    for field in operation._meta.concrete_fields
+                    if not field.primary_key
+                       and field.name != "folio"
+                       and not getattr(field, "generated", False)
+                }
 
-            for shop in details:
-                print(shop['shop'])
-                cvz_operation.transported_products.clear()
-                abarrote_operation.transported_products.clear()
-                delivery_location = DeliveryLocation.objects.get(name__icontains=shop['shop'])
+                log("Antes de get_or_create")
 
-                if delivery_location in operation.route.route_stops.all() or delivery_location == operation.route.destination_location:
-                    for producto in tienda.get("products", []):
-                        categoria = (producto.get("category") or "").strip().upper()
+                cvz_operation, created = self.model.objects.get_or_create(
+                    folio=f"{operation.folio}B",
+                    defaults=defaults,
+                )
 
-                        if categoria in {"VINOS", "CVZ"}:
-                            transported_product = TransportedProduct(
-                                transported_product_key=producto.get("sat_product_code") or "50202200",
-                                unit_key=producto.get("sat_packaging_code") or "H87",
-                                description=(producto.get("description") or producto.get("name") or "")[:100],
-                                currency="MXN",
-                                is_danger=False,
-                                weight=float(producto.get("weight_kg") or 0),
-                                amount=int(producto.get("quantity") or 0),
-                            )
-                            transported_product.save()
-                            cvz_operation.transported_products.add(transported_product)
+                log(f"Después de get_or_create. Created: {created}")
 
+            elif has_cerveza:
+                cvz_operation = operation
 
-                        if categoria in {"CIGARROS", "ABARROTES"}:
-                            transported_product = TransportedProduct(
-                                transported_product_key=producto.get("sat_product_code") or "24121804",
-                                unit_key=producto.get("sat_packaging_code") or "H87",
-                                description=(producto.get("description") or producto.get("name") or "")[:100],
-                                currency="MXN",
-                                is_danger=False,
-                                weight=float(producto.get("weight_kg") or 0),
-                                amount=int(producto.get("quantity") or 0),
-                            )
-                            transported_product.save()
-                            abarrote_operation.transported_products.add(transported_product)
+            elif has_cigarros_abarrotes:
+                abarrote_operation = operation
 
+            if cvz_operation is not None:
+                log("Iniciando bulk_create CVZ")
+
+                cvz_products = TransportedProduct.objects.bulk_create(
+                    cvz_products,
+                    batch_size=1000,
+                )
+
+                log("Finalizado bulk_create CVZ")
+                log("Iniciando relación CVZ")
+
+                cvz_operation.transported_products.set(cvz_products)
+
+                log("Finalizada relación CVZ")
+
+            if abarrote_operation is not None:
+                log("Iniciando bulk_create ABARROTES")
+
+                abarrote_products = TransportedProduct.objects.bulk_create(
+                    abarrote_products,
+                    batch_size=1000,
+                )
+
+                log("Finalizado bulk_create ABARROTES")
+                log("Iniciando relación ABARROTES")
+
+                abarrote_operation.transported_products.set(
+                    abarrote_products
+                )
+
+                log("Finalizada relación ABARROTES")
+
+            log("Finalizando transacción")
+
+        log("Transacción finalizada correctamente")
+
+        print("Carga de productos finalizada correctamente")
 
     def handle_get_route(self, request, data):
         operation = self.model.objects.get(pk=request.POST.get('id'))

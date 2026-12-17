@@ -5,8 +5,9 @@ from core.system.forms import BaseModelForm
 class SupplierForm(BaseModelForm):
     layout = [
         {"type": "row", "fields": [
-            {"name": "status", "size": 4},
-            {"name": "code", "size": 8},
+            {"name": "status", "size": 2},
+            {"name": "code", "size": 3},
+            {"name": "comercial_name", "size": 7},
         ]},
         {"type": "row", "fields": [
             {"name": "business_name", "size": 7},
@@ -27,6 +28,7 @@ class SupplierForm(BaseModelForm):
         fields = [
             "code",
             "business_name",
+            "comercial_name",
             "tax_regime",
             "rfc",
             "email",

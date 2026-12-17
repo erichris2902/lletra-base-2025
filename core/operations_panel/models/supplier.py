@@ -11,6 +11,7 @@ from core.system.models import BaseModel
 class Supplier(BaseModel):
     code = models.CharField(max_length=20, unique=True, verbose_name="Código")
     business_name = models.CharField(max_length=100, verbose_name="Razón social")
+    comercial_name = models.CharField(max_length=100, verbose_name="Nombre comercial")
     tax_regime = models.CharField(
         max_length=3,
         choices=TaxRegime.choices,
@@ -29,6 +30,12 @@ class Supplier(BaseModel):
         default=SupplierStatus.ACTIVO,
         verbose_name="Estatus"
     )
+
+    def save(self, *args, **kwargs):
+        # Ensure comercial_name defaults to business_name when creating or when missing
+        if not getattr(self, 'comercial_name', None):
+            self.comercial_name = self.business_name
+        super().save(*args, **kwargs)
 
     @staticmethod
     def get_or_create_by_str(name: str = None):
